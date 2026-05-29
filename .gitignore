@@ -6,6 +6,4 @@ node_modules
 dist
 *.vsix
 
-# mempalace
-entities.json
-mempalace.yaml
+.konteks/
