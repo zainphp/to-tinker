@@ -1,4 +1,4 @@
-export type PlanningErrorKind =
+type PlanningErrorKind =
     | 'incomplete-boundary'
     | 'multiple-selections'
     | 'no-callable-at-position'
