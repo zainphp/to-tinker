@@ -9,6 +9,7 @@ import {
     findMethodsInText,
     type MethodInfo,
     parseSelectedFunctionDeclarationInText,
+    skipLeadingPhpAttributes,
 } from '../discovery/callable-discovery'
 import {
     INCOMPLETE_SNIPPET_ERROR,
@@ -613,8 +614,9 @@ function extractCompleteTopLevelStatements(source: string): string[] {
 }
 
 function isTopLevelDeclarationBlock(source: string): boolean {
-    return /^(?:#\[[\s\S]*?\]\s*)*(?:function|class|trait|interface|enum)\b/u.test(
-        source.trim(),
+    const trimmed = source.trim()
+    return /^(?:function|class|trait|interface|enum)\b/u.test(
+        trimmed.slice(skipLeadingPhpAttributes(trimmed)),
     )
 }
 

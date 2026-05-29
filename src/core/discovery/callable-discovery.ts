@@ -173,15 +173,16 @@ export function parseSelectedFunctionDeclarationInText(
     const selectedText = text.slice(trimmedStart, trimmedEnd)
     const declaration = selectedText.trim()
     const namespaceName = parseNamespace(text)
+    const signatureStart = skipLeadingPhpAttributes(declaration)
     const functionRegex =
-        /(?:#\[[\s\S]*?\]\s*)*\bfunction\b\s*&?\s*([A-Za-z_][A-Za-z0-9_]*)\s*\(([\s\S]*?)\)\s*(?::\s*[\w\\|&?()\s]+)?\s*\{/u
-    const match = declaration.match(functionRegex)
+        /^function\b\s*&?\s*([A-Za-z_][A-Za-z0-9_]*)\s*\(([\s\S]*?)\)\s*(?::\s*[\w\\|&?()\s]+)?\s*\{/u
+    const match = declaration.slice(signatureStart).match(functionRegex)
 
-    if (!match || match.index !== 0) {
+    if (!match) {
         return undefined
     }
 
-    const braceIndex = match[0].lastIndexOf('{')
+    const braceIndex = signatureStart + match[0].lastIndexOf('{')
     const end = findBlockEnd(declaration, braceIndex)
     const name = match[1]
     if (!name || end === undefined || end !== declaration.length - 1) {
@@ -194,7 +195,7 @@ export function parseSelectedFunctionDeclarationInText(
             ? `\\${namespaceName}\\${name}`
             : name,
         functionName: name,
-        nameStart: trimmedStart + match[0].indexOf(name),
+        nameStart: trimmedStart + signatureStart + match[0].indexOf(name),
         namespaceName,
         parameters: parseParameters(match[2] ?? ''),
         start: trimmedStart,
@@ -241,13 +242,14 @@ function parseMethods(
 ): MethodInfo[] {
     const methods: MethodInfo[] = []
     const methodRegex =
-        /(?:#\[[\s\S]*?\]\s*)*\b(?:final\s+)?(public|protected|private)?\s*(static\s+)?function\b\s*&?\s*([A-Za-z_][A-Za-z0-9_]*)\s*\(([\s\S]*?)\)\s*(?::\s*[\w\\|&?()\s]+)?\s*\{/g
+        /\b(?:final\s+)?(public|protected|private)?\s*(static\s+)?function\b\s*&?\s*([A-Za-z_][A-Za-z0-9_]*)\s*\(([\s\S]*?)\)\s*(?::\s*[\w\\|&?()\s]+)?\s*\{/g
 
     for (const match of text.matchAll(methodRegex)) {
-        const start = match.index
-        if (start === undefined) {
+        const signatureStart = match.index
+        if (signatureStart === undefined) {
             continue
         }
+        const start = findPhpAttributeStartBefore(text, signatureStart)
 
         const owningClass = classes.find(
             candidate => start >= candidate.start && start <= candidate.end,
@@ -262,7 +264,7 @@ function parseMethods(
 
         const name = match[3]
         const parameterSource = match[4] ?? ''
-        const braceIndex = start + match[0].lastIndexOf('{')
+        const braceIndex = signatureStart + match[0].lastIndexOf('{')
         const end = findBlockEnd(text, braceIndex)
 
         if (!name || end === undefined) {
@@ -277,7 +279,7 @@ function parseMethods(
                 : owningClass.name,
             isStatic: Boolean(match[2]?.trim()),
             methodName: name,
-            nameStart: start + match[0].indexOf(name),
+            nameStart: signatureStart + match[0].indexOf(name),
             namespaceName,
             parameters: parseParameters(parameterSource),
             start,
@@ -295,29 +297,32 @@ function parseFunctions(
 ): FunctionInfo[] {
     const functions: FunctionInfo[] = []
     const functionRegex =
-        /(?:#\[[\s\S]*?\]\s*)*\bfunction\b\s*&?\s*([A-Za-z_][A-Za-z0-9_]*)\s*\(([\s\S]*?)\)\s*(?::\s*[\w\\|&?()\s]+)?\s*\{/g
+        /\bfunction\b\s*&?\s*([A-Za-z_][A-Za-z0-9_]*)\s*\(([\s\S]*?)\)\s*(?::\s*[\w\\|&?()\s]+)?\s*\{/g
 
     for (const match of text.matchAll(functionRegex)) {
-        const start = match.index
-        if (start === undefined) {
+        const signatureStart = match.index
+        if (signatureStart === undefined) {
             continue
         }
+        const start = findPhpAttributeStartBefore(text, signatureStart)
 
         if (
             classes.some(
-                candidate => start >= candidate.start && start <= candidate.end,
+                candidate =>
+                    signatureStart >= candidate.start &&
+                    signatureStart <= candidate.end,
             )
         ) {
             continue
         }
 
-        if (braceDepthAtOffset(text, start) !== 0) {
+        if (braceDepthAtOffset(text, signatureStart) !== 0) {
             continue
         }
 
         const name = match[1]
         const parameterSource = match[2] ?? ''
-        const braceIndex = start + match[0].lastIndexOf('{')
+        const braceIndex = signatureStart + match[0].lastIndexOf('{')
         const end = findBlockEnd(text, braceIndex)
 
         if (!name || end === undefined) {
@@ -330,7 +335,7 @@ function parseFunctions(
                 ? `\\${namespaceName}\\${name}`
                 : name,
             functionName: name,
-            nameStart: start + match[0].indexOf(name),
+            nameStart: signatureStart + match[0].indexOf(name),
             namespaceName,
             parameters: parseParameters(parameterSource),
             start,
@@ -522,9 +527,94 @@ function isBuiltinType(type: string): boolean {
 
 function stripParameterDecorators(parameter: string): string {
     return parameter
-        .replace(/^(?:#\[[\s\S]*?\]\s*)+/u, '')
+        .slice(skipLeadingPhpAttributes(parameter))
         .replace(/^(?:public|protected|private|readonly)\s+/u, '')
         .trim()
+}
+
+export function skipLeadingPhpAttributes(source: string): number {
+    let index = skipWhitespace(source, 0)
+
+    while (source.startsWith('#[', index)) {
+        const end = findPhpAttributeEnd(source, index)
+        if (end === undefined) {
+            return index
+        }
+
+        index = skipWhitespace(source, end + 1)
+    }
+
+    return index
+}
+
+function findPhpAttributeStartBefore(
+    source: string,
+    signatureStart: number,
+): number {
+    let attributeStart = source.indexOf('#[')
+    let callableStart = signatureStart
+
+    while (attributeStart !== -1 && attributeStart < signatureStart) {
+        if (
+            attributeStart +
+                skipLeadingPhpAttributes(source.slice(attributeStart)) ===
+            signatureStart
+        ) {
+            callableStart = Math.min(callableStart, attributeStart)
+        }
+
+        attributeStart = source.indexOf('#[', attributeStart + 2)
+    }
+
+    return callableStart
+}
+
+function skipWhitespace(source: string, start: number): number {
+    let index = start
+    while (index < source.length && /\s/u.test(source[index] ?? '')) {
+        index += 1
+    }
+
+    return index
+}
+
+function findPhpAttributeEnd(
+    source: string,
+    attributeStart: number,
+): number | undefined {
+    let bracketDepth = 0
+    let inSingleQuote = false
+    let inDoubleQuote = false
+
+    for (let index = attributeStart; index < source.length; index += 1) {
+        const character = source[index]
+        const previous = source[index - 1]
+
+        if (character === "'" && !inDoubleQuote && previous !== '\\') {
+            inSingleQuote = !inSingleQuote
+            continue
+        }
+
+        if (character === '"' && !inSingleQuote && previous !== '\\') {
+            inDoubleQuote = !inDoubleQuote
+            continue
+        }
+
+        if (inSingleQuote || inDoubleQuote) {
+            continue
+        }
+
+        if (character === '[') {
+            bracketDepth += 1
+        } else if (character === ']') {
+            bracketDepth -= 1
+            if (bracketDepth === 0) {
+                return index
+            }
+        }
+    }
+
+    return undefined
 }
 
 function normalizeSignatureHint(value: string): string {
